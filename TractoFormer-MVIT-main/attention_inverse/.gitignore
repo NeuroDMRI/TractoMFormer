@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.npy
+*.npz
+*.vtk
+*.vtp
+*.h5
+*.pt
+*.pth
+*.mrb
