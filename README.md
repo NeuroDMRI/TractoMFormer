@@ -143,6 +143,13 @@ The resolution setting can be changed on line 64 of:
 ./mvit/dataset/tractoembedding.py
 ```
 
+### 3.7 Mapping attention back to streamlines
+
+Use [attention_inverse](TractoFormer-MVIT-main/attention_inverse/) to extract
+final-layer CLS maps and export the corresponding original streamlines for
+3D Slicer. The module reports all selected lines separately from their
+overlap with a reference tract and includes optional FA1 restoration tests.
+
 ---
 
 # Baseline Models
