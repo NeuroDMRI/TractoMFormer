@@ -83,8 +83,8 @@ def embed_pipeline(sub_id, gpu_id):
                         command = ['/data06/junyi/envs/tractoformer/bin/python', '/data06/yijie/TractoFormer/embedding_imaging.py', '-inputEmbed', embed_npy, '-inputMeasure', embed_diffusion_measure, '-outputdir', embedding_folder, '-prefix', sub_id, '-ds', '0.8', '-tractindexfile', embed_index]
                         subprocess.check_call(command, env=env)
                 except Exception as e:
-        print(f"[{sub_id}] embedding_imaging failed: {e}")
-        raise
+                        print(f"[{sub_id}] embedding_imaging failed: {e}")
+                        raise
           
 #tmp = Parallel(n_jobs=1, verbose=0, temp_folder='/data01/zixi/HCP_test')(delayed(embed_pipeline)(sub_id) for sub_id in sub_ids)
 

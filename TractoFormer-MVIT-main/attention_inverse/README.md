@@ -14,14 +14,16 @@ The supported models use CLS, five or seven blocks and three square inputs
 training. Native NIfTI files store **CLR** (commissural, left, right). The
 inverse archive stores **LRC** (left, right, commissural) on native x, y axes.
 
-**Important for older models:** the repository's historical
-[training loader](../mvit/datasets/tractoembedding.py) indexes anatomical
-plane 0 in every branch in its fusion loop. Check the actual training code
+**Important for older models:** older versions of the
+[training loader](../mvit/datasets/tractoembedding.py) repeated anatomical
+plane 0 in every branch. The current loader indexes CLR planes separately. Check the actual training code
 used for each checkpoint. A model trained with three copies of the
 commissural plane cannot support a left/right interpretation. Feeding it
 distinct planes at inference changes the input distribution. Rollout rejects
 identical planes, but cannot infer the training history from the weights.
 Use verified three-plane checkpoints for anatomical interpretation.
+
+For the paired FA1 benchmark, use the [G1/G2 workflow](../g1g2/README.md) to load the five-block checkpoints and evaluate full G2 images.
 
 ## Extract one view
 

@@ -4,7 +4,6 @@ import json
 import pandas as pd
 import os
 from itertools import product
-import random
 import re
 import numpy as np
 
@@ -74,6 +73,12 @@ class Tractoembedding(torch.utils.data.Dataset):
         self.cfg = cfg
         self.mode = mode
         self.data_path = cfg.DATA.PATH_TO_DATA_DIR #阅读传入的csv文件
+        # Native NIfTI planes are commissural, left, right (CLR).
+        self.root = Path(os.environ.get("TRACTO_ROOT", Path(self.data_path).parent))
+        channels = cfg.MODEL.IN_CHANS
+        if channels not in (1, 2, 3) or cfg.DATA_NUM not in (1, 2, 3):
+            raise ValueError("Expected one to three modalities and anatomical branches")
+        self.modalities = ("FA1", "density", "trace1")[:channels]
         self.return_subid=False
         assert mode in [
             "train",
@@ -83,18 +88,18 @@ class Tractoembedding(torch.utils.data.Dataset):
         if mode == 'train':
             # train_fold = np.concatenate(data_5_fold[mask])
             # self.data = (pd.read_csv(self.data_path).to_numpy())[train_fold,:]
-            demo = pd.read_csv(self.data_path)
+            demo = pd.read_csv(self.data_path, dtype={"SUB_ID": str})
             demo = demo[demo['fold']!=n_fold]
             print(demo.shape)
             self.data = demo[['SUB_ID','DX_GROUP']].to_numpy()
             # self.data = pd.read_csv(self.data_path).loc 
         elif mode == 'val':
-            demo = pd.read_csv(self.data_path)
+            demo = pd.read_csv(self.data_path, dtype={"SUB_ID": str})
             demo = demo[demo['fold']==n_fold]
             print(demo.shape)
             self.data = demo[['SUB_ID','DX_GROUP']].to_numpy()
         elif mode == 'test':
-            demo = pd.read_csv(self.data_path)
+            demo = pd.read_csv(self.data_path, dtype={"SUB_ID": str})
             if 'fold' in demo.columns:
                 demo = demo[demo['fold'] == n_fold]
             else:
@@ -129,53 +134,24 @@ class Tractoembedding(torch.utils.data.Dataset):
   
 
     def _load_data(self, data_path,precision,sub_info=None,aug_num=None,):
-        global Tractoembedding_read_counter  # 声明使用外部变量
-        if aug_num is None:
-            data_path = data_path/f'da-full'
-            # data_list = sorted(data_path/(f'da-full/sub-{sub_info}-{mode}_CLR_{precision}.nii.gz'))
-        else:
-            assert isinstance(aug_num,int)
-            #aug_num = 100-aug_num 
-            data_path = data_path/f'da-{aug_num+1:05d}' #这里进行了修改，确保是从da-0001到da-0010
-        data_list = []
-        for mode in ['FA1','density','trace1']:  # 这里不用修改，直接运行FA1, density,trace1就行
-            path = data_path/f'{sub_info}-{mode}_CLR_{precision}.nii.gz'
-            data_list.append(path)
-            # Tractoembedding_read_counter += 1
-            # if self.mode=="val":
-            #     logger.info(f"[{Tractoembedding_read_counter}] [LOAD] Reading file: {str(path)}")  # 写入日志
-                # data_list = sorted(data_path.glob(f'*{mode}*{precision}*RS{aug_num:04d}.nii.gz'))
-        assert len(data_list) == 3 ,f'only {len(data_list)} {precision} data for {data_path}'  #目前支持只使用1个模态
-        #assert len(data_list) == 1 ,f'only {len(data_list)} {precision} data for {data_path}'
-        load_func = lambda x: nib.load(x).get_fdata()[...,:3] if x.name.endswith('.nii.gz') else np.load(x)
-        
-        data = np.nan_to_num(np.stack(list(map(load_func,data_list)),-2),0)
-        return data
-    def __load__(self, index,aug_num):
-        try:
-            # Load the image
-            sub_info = self.data[index,0]
-            if self.cfg.DATA_AUG_NUM == 1:#如果DATA_AUG_NUM为1，则不需要进行数据增强,输入的是da_full
-                data_path = Path('/data01/zixi/tractoembedding_PPMI_V2')/f'{sub_info}/tractoembedding'#这里的地址需要更改为数据的地址
-                aug_num = None
-                
-            else:
-                data_path = Path('/data01/zixi/tractoembedding_PPMI_V2')/f'{sub_info}/tractoembedding'#这里的操作同上
-            data_dict = {precison: self._load_data(data_path,precison,sub_info,aug_num,) for precison in precison_list}
+        view = "da-full" if aug_num is None else f"da-{aug_num+1:05d}"
+        planes = []
+        for mode in self.modalities:
+            path = data_path / view / f"{sub_info}-{mode}_CLR_{precision}.nii.gz"
+            image = nib.load(path).get_fdata(dtype=np.float32)
+            if image.ndim != 3 or image.shape[-1] < self.cfg.DATA_NUM:
+                raise ValueError(f"Missing anatomical planes in {path}")
+            planes.append(image[..., :self.cfg.DATA_NUM])
+        return np.nan_to_num(np.stack(planes, axis=-2), copy=False)
 
-            data = []
-            if self.cfg.DATA_MODE == 'fusion':
-
-                for i in range(self.cfg.DATA_NUM):
-                    #data.append([self._prepare_im(data_dict[precision][...,i]) for precision in precison_list])
-                    # ✅ 修复后的拼接逻辑（只拼 FA1）
-                    data.append([self._prepare_im(data_dict[precision][..., 0]) for precision in precison_list])
-
-            return data
-
-        except Exception as e:
-            print(e)
-            return None
+    def __load__(self, index, aug_num):
+        sub_info = str(self.data[index, 0])
+        if self.cfg.DATA_AUG_NUM == 1:
+            aug_num = None
+        folder = self.root / sub_info / "tractoembedding"
+        grids = [self._load_data(folder, size, sub_info, aug_num) for size in precison_list]
+        return [[self._prepare_im(grid[..., i]) for grid in grids]
+                for i in range(self.cfg.DATA_NUM)]
 
     def __getitem__(self, index):
 
@@ -183,12 +159,6 @@ class Tractoembedding(torch.utils.data.Dataset):
             sub_index, aug_num = index // self.cfg.DATA_AUG_NUM, index % self.cfg.DATA_AUG_NUM
             label = self.data[sub_index, 1] - 1
             im = self.__load__(sub_index, aug_num)
-            for _ in range(self.num_retries):
-                if im is None:
-                    aug_num = random.randint(0, self.cfg.DATA_AUG_NUM - 1)
-                    im = self.__load__(sub_index, aug_num)
-                else:
-                    break
             sub_id = self.data[sub_index, 0]   # ✅ 训练模式下的 ID
 
         elif self.mode in ['test', 'val']:
@@ -197,14 +167,6 @@ class Tractoembedding(torch.utils.data.Dataset):
             sub_id = self.data[index, 0]       # ✅ 验证/测试模式下的 ID
             for aug_num in range(self.cfg.DATA_AUG_NUM):
                 nextimg = self.__load__(index, aug_num)
-                step = 0
-                while nextimg is None:
-                    print(f'corrupted data {index} {aug_num}')
-                    aug_num = random.randint(0, self.cfg.DATA_AUG_NUM - 1)
-                    nextimg = self.__load__(index, aug_num)
-                    step += 1
-                    if step > self.num_retries:
-                        break
                 im.append(nextimg)
 
         # ✅ 在函数最后添加这个判断逻辑

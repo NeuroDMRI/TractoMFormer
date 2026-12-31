@@ -30,7 +30,7 @@ The unit tests use synthetic inputs. Run them with PyTorch installed to exercise
 
 [embed.py](Spectral-embedding/embed.py) is a site-specific driver for UKF tractography. It calls [DeepWMA](https://github.com/zhangfanmark/DeepWMA), separates anatomical branches, embeds streamlines using the atlas model and produces images with the [embedding tools](Spectral-embedding/embed_tools). If you already have these outputs, skip the driver.
 
-Before running the driver on a new system, set its input and output roots, subject list, GPU IDs, interpreter paths, external scripts and model paths. The distributed script also needs the `print` and `raise` lines indented under `except Exception as e:` in the image-generation loop. Check syntax with `python -m py_compile ../Spectral-embedding/embed.py` after adapting it.
+Before running the driver on a new system, set its input and output roots, subject list, GPU IDs, interpreter paths, external scripts and model paths. Check syntax with `python -m py_compile ../Spectral-embedding/embed.py` after adapting it.
 
 Keep the original streamline order consistent across these files. Replace `SUBJECT` with the participant ID.
 
@@ -62,10 +62,10 @@ Repeat the three image files for each additional modality. Sampled views require
 
 ### Check the loader before training
 
-> **Important for anatomical interpretation.** In the checked-in [dataset loader](TractoFormer-MVIT-main/mvit/datasets/tractoembedding.py), the fusion loop uses `data_dict[precision][..., 0]` for every branch. On native CLR files this repeats the commissural plane. For new three-branch training, use `data_dict[precision][..., i]` inside the loop and verify that the three planes are distinct and correctly ordered. Changing the loader at inference cannot repair a checkpoint trained on duplicate planes.
+> **Checkpoint compatibility.** The [NIfTI loader](TractoFormer-MVIT-main/mvit/datasets/tractoembedding.py) now indexes each anatomical plane separately. Older versions passed plane 0 to every branch. Verify the original training pipeline before interpreting historical checkpoints. Changing inference inputs cannot repair weights trained with duplicate planes.
 
-1. Set both data roots in `Tractoembedding.__load__` to the parent of the subject folders. `DATA.PATH_TO_DATA_DIR` points to the **CSV file**.
-2. Match the modality list and length check in `_load_data` to `MODEL.IN_CHANS` in the [training YAML](TractoFormer-MVIT-main/configs/MVITv2_mri.yaml). The supplied seven-block configuration uses three channels. For FA1 alone, use `["FA1"]`, check for one file per scale and set `MODEL.IN_CHANS` to 1.
+1. Set `TRACTO_ROOT` to the parent directory of the participant folders. It defaults to the directory containing the CSV. `DATA.PATH_TO_DATA_DIR` points to that CSV.
+2. The loader takes the first `MODEL.IN_CHANS` measures from `FA1, density, trace1`. Use 1 for FA1 alone and 3 for the [default seven-block model](TractoFormer-MVIT-main/configs/MVITv2_mri.yaml). For paired G1/G2 data, use the [five-block benchmark commands](TractoFormer-MVIT-main/g1g2/README.md).
 3. Prepare a CSV with the exact header below. The [entry point](TractoFormer-MVIT-main/tools/main.py) runs five folds numbered 0–4 and sets two classes. The loader subtracts one from `DX_GROUP`, so encode the classes as 1 and 2. Keep all views and synthetic conditions of the same participant in one fold.
 
 ```csv
@@ -83,11 +83,12 @@ The rows illustrate the format. Include both classes and all five folds in the f
 After the checks above, adapt the paths, GPU count and batch size to your environment.
 
 ```bash
+export TRACTO_ROOT=/path/to/subjects
 python tools/main.py --cfg configs/MVITv2_mri.yaml \
   DATA.PATH_TO_DATA_DIR /path/to/fold.csv \
   NUM_GPUS 2 TRAIN.BATCH_SIZE 10 \
   OUTPUT_DIR /path/to/runs/tractomformer \
-  DATA_MODE fusion DATA_NUM 3 DATA_AUG_NUM 1
+  DATA_MODE fusion DATA_NUM 3 DATA_AUG_NUM 1 MIXUP.ENABLE False
 ```
 
 - `DATA_NUM` controls the number of branches. The inverse module requires all three. With indexed CLR planes, the first two planes are commissural and left. Explicitly select the desired indices for subsets.
@@ -173,6 +174,13 @@ The [rollout and selection code](TractoFormer-MVIT-main/attention_inverse/poolin
 A 15% budget covers 15% of occupied pixels, subject to rounding. The fraction of streamlines can differ because pixel occupancy varies. A high score describes attention routing. To test whether selected inputs affect a prediction, see the [FA1 intervention protocol](TractoFormer-MVIT-main/attention_inverse/VALIDATION.md).
 
 ## Synthetic CST benchmark
+
+**[Run the paired G1/G2 workflow](TractoFormer-MVIT-main/g1g2/README.md)** to build the paired views, train five folds or evaluate saved checkpoints. The command below reads the benchmark cache and existing fold weights, reruns full G2 rollout and calculates both streamline and pixel metrics. Use a fresh output directory. Optional `--vtk` exports 3D geometry.
+
+```bash
+python -m g1g2 evaluate --cache /path/to/cache --weights /path/to/weights \
+  --subjects /path/to/subjects --output /path/to/new-results
+```
 
 **Question.** When FA1 is reduced by 50% in both corticospinal tracts (CST), how much of the modified region does the selected area cover?
 
