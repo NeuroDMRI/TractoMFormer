@@ -1,13 +1,18 @@
 """Pooling-aware inverse tests without external data or weights."""
 import importlib.util
+from contextlib import redirect_stderr
+import io
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from .mapping import Subject
-from .pooling import SIZES, _backproject, pooling_rollout, select_pooling
+from .__main__ import main
+from .pooling import FORMAT, SIZES, _backproject, pooling_rollout, save_pooling, select_pooling
 
 
 class SelectionTests(unittest.TestCase):
@@ -41,6 +46,24 @@ class SelectionTests(unittest.TestCase):
         self.maps[80][0, 0, 0] = np.nan
         with self.assertRaises(ValueError):
             select_pooling(self.data, self.maps)
+
+
+class ArchiveTests(unittest.TestCase):
+    def test_reject_single_or_mismatched_maps_before_loading_subject(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = [root / "single.npy", root / "single.npz", root / "wrong.npz"]
+            np.save(files[0], np.zeros((3, 80, 80)))
+            np.savez(files[1], scores=np.zeros((3, 80, 80)))
+            np.savez(files[2], format=FORMAT, subject_id="other", view="da-full",
+                     branch_order="CLR", map320=0, map160=0, map80=0)
+            for file in files:
+                args = ["attention_inverse", "sample", str(file), str(root / "out")]
+                with patch("sys.argv", args), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as exc:
+                        main()
+                self.assertEqual(exc.exception.code, 2)
+                self.assertFalse((root / "out").exists())
 
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "requires PyTorch")
@@ -107,7 +130,14 @@ class RolloutTests(unittest.TestCase):
             np.testing.assert_array_equal(y.numpy(), [0, 1, 2])
             self.assertEqual(np.argmax(maps[320][2]), 0)
             self.assertFalse(np.array_equal(maps[320][0], maps[320][1]))
-            _, sym = pooling_rollout(net, xs, symmetric=True)
+            self.assertEqual(set(maps), set(SIZES))
             for d in SIZES:
-                np.testing.assert_allclose(sym[d][:2], np.stack([maps[d][:2].mean(0)]*2))
-                np.testing.assert_array_equal(sym[d][2], maps[d][2])
+                self.assertEqual(maps[d].shape, (3, d, d))
+                self.assertTrue(np.isfinite(maps[d]).all())
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "rollout.npz"
+                save_pooling(path, net, xs, subject_id="sample", branch_order="LRC")
+                with np.load(path) as archive:
+                    self.assertEqual(str(archive["branch_order"]), "LRC")
+                    for d in SIZES:
+                        np.testing.assert_allclose(archive[f"map{d}"], maps[d][[2, 0, 1]])
