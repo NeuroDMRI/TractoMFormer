@@ -48,7 +48,10 @@ def load_subject(root, view="da-full"):
     root = Path(root)
     base = root / "tracts" / root.name
     xy = np.load(root / "embed.npy", allow_pickle=False)
-    ids = np.load(root / "tractoembedding" / view / "fiber_indices.npy", allow_pickle=False)
+    folder = root / "tractoembedding" / view
+    index_path = folder / "fiber_indices.npy"
+    verify_full = view == "da-full" and not index_path.exists()
+    ids = np.arange(len(xy)) if verify_full else np.load(index_path, allow_pickle=False)
     with h5py.File(str(base) + ".h5", "r") as f:
         names = f["tract_name"].asstr()[:].reshape(-1)
         labels = f["tract_list"][:].reshape(-1)
@@ -63,7 +66,19 @@ def load_subject(root, view="da-full"):
     # Merge homologues only for reporting, never for selecting pixels.
     tracts = np.array([t.removeprefix("T_").removesuffix("_left").removesuffix("_right").removesuffix("_comm")
                        for t in names])
-    return Subject(xy, branches[labels], ids, labels, tracts[labels], Path(str(base) + ".vtp"))
+    subject = Subject(xy, branches[labels], ids, labels, tracts[labels], Path(str(base) + ".vtp"))
+    if verify_full:
+        # Some full-view exports omit the identity index. Never infer sampled IDs.
+        import nibabel as nib
+
+        for d in (320, 160, 80):
+            file = folder / f"{root.name}-density_CLR_sz{d}.nii.gz"
+            density = nib.load(file).get_fdata()
+            px = pixel_ids(subject, d, edge="numpy")
+            hist = np.bincount(px, minlength=3*d*d).reshape(3, d, d)
+            if not np.array_equal(hist[[2, 0, 1]].transpose(1, 2, 0), density):
+                raise ValueError("Missing fiber_indices.npy and full-view density mismatch")
+    return subject
 
 
 def pixel_ids(subject, size, edge="exclude"):

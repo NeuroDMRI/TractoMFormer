@@ -1,101 +1,136 @@
-# From attention pixels to streamlines
+# Pooling-aware attention rollout to original streamlines
 
-This module maps the last MViT block's CLS attention to the original tractography.
-It reads the coordinates and line IDs saved by [embed.py](../../Spectral-embedding/embed.py).
-It does not require retraining or editing the source VTP.
+Use one full or sampled view of a single participant. The method reads
+post-softmax attention from a trained three-branch TractoMFormer in evaluation
+mode. It needs no paired control, class label, gradient, tract target or new
+training. A map describes how the model routes attention for this input. It
+does not measure a class-specific effect, identify a lesion or establish that
+an individual streamline caused a prediction.
 
-## Run on a saved map
+## Check the checkpoint and input first
 
-Run from `TractoFormer-MVIT-main/` with Python 3.9+ in a separate environment or
-your existing model environment.
+The supported models use CLS, five or seven blocks and three square inputs
+(320, 160 and 80). Use the same modalities, scaling, view and branch order as
+training. Native NIfTI files store **CLR** (commissural, left, right). The
+inverse archive stores **LRC** (left, right, commissural) on native x, y axes.
+
+**Important for older models:** the repository's historical
+[training loader](../mvit/datasets/tractoembedding.py) indexes anatomical
+plane 0 in every branch in its fusion loop. Check the actual training code
+used for each checkpoint. A model trained with three copies of the
+commissural plane cannot support a left/right interpretation. Feeding it
+distinct planes at inference changes the input distribution. Rollout rejects
+identical planes, but cannot infer the training history from the weights.
+Use verified three-plane checkpoints for anatomical interpretation.
+
+## Extract one view
+
+Run in `TractoFormer-MVIT-main/` with the model environment and
+`python -m pip install -r attention_inverse/requirements.txt`. The following
+example assumes a loaded model with CLR branches trained on unnormalized
+FA1, density and trace1 in that order. Use a held-out subject.
+
+```python
+from pathlib import Path
+from attention_inverse import load_clr_scales, save_pooling
+
+root = Path("/path/to/SUBJECT")
+view = "da-full"
+model.eval()
+device = next(model.parameters()).device
+scales = [x.to(device) for x in load_clr_scales(root, view)]
+prediction = save_pooling(
+    "rollout.npz", model, scales, subject_id=root.name, view=view,
+    branch_order="CLR",
+)
+```
+
+For FA1-only weights pass `modalities=("FA1",)` to `load_clr_scales`.
+For custom preprocessing pass your own three tensors of shape
+`[1, 3, modalities, D, D]` in model order. The call runs one evaluation
+forward, returns its original prediction and saves the three maps. For
+in-memory use, `prediction, maps = pooling_rollout(model, scales)` and
+`select_pooling(load_subject(root), maps)` avoid writing an archive.
+
+## Recover the original tracks
 
 ```bash
-python -m pip install -r attention_inverse/requirements.txt
-python -m attention_inverse /path/to/SUBJECT cls.npy results/subject01
+python -m attention_inverse /path/to/SUBJECT rollout.npz results/subject01 --top-percent 15
 ```
 
-Pass a new output directory. The subject folder should contain these matching files.
+Use a new output directory. For a sampled view pass the same
+`--view da-00001` to the CLI that you used at extraction. Add `--no-vtk`
+for counts and IDs if the original VTP is unavailable. The optional
+`--tract AF` changes only the reference for overlap reporting (default CST).
+All tracts compete in the ranking. A disease cohort has no implied CST
+ground truth. Per-tract overlap with anatomical labels measures composition,
+not disease localization accuracy.
 
-```text
-SUBJECT/
-├── embed.npy                         # one (x, y) per original VTP line
-├── tractoembedding/da-full/fiber_indices.npy
-└── tracts/
-    ├── SUBJECT.h5                    # tract_list and tract_name
-    └── SUBJECT.vtp                   # RAS polylines with cluster_idx
-```
-
-Use the numeric map before color mapping, rotation or cropping. The default
-shape is `[3, 320, 320]` in **left, right, commissural (LRC)** order, with
-native embedding axes `[x, y]`. For an NPZ pass `maps.npz --key cls5`.
-Use `--order CLR` for a map stored in commissural, left, right order.
-Use `--view da-00001` only if the map came from that exact sampled view.
-For a group map, average the aligned, peak-normalized individual maps
-before z-scoring and run the command separately for each subject's geometry.
-
-| Output | Meaning |
+| Subject input | Purpose |
 | --- | --- |
-| `selected.vtk` | All unique lines in suprathreshold pixels, across all tracts |
-| `overlap.vtk` | Subset with the requested reference label (default CST) |
-| `selection.npz` | Original IDs, reference IDs, overlap IDs, native z maps and pixel indices |
-| `summary.json` | Counts by tract, number excluded, recall and precision for the requested tract |
+| `embed.npy` | One native x, y pair per original line |
+| `tracts/SUBJECT.h5` | Original tract indices and names |
+| `tractoembedding/da-full/fiber_indices.npy` | Source IDs for the selected view |
+| `tractoembedding/da-full/SUBJECT-<measure>_CLR_sz<D>.nii.gz` | Model inputs for the example |
+| `tracts/SUBJECT.vtp` | Original RAS geometry with cluster_idx for VTK export |
 
-Open the VTKs as **FiberBundle** in 3D Slicer with SlicerDMRI. Use point
-fiber orientation for directional colors. Each line carries `SourceCellId`
-(zero-based), `TractIndex`, `AttentionZ` and `PixelLRC`. Empty selections
-produce no corresponding VTK. Use `--no-vtk` for IDs and counts without VTK.
+For a full view with no index file, the code checks that all lines reproduce
+the three saved CLR density images exactly under NumPy indexing. Only use
+this fallback for known full exports with one copy per original line.
+Sampled views always require their actual indices. Out-of-grid lines are
+excluded at each scale by default. Use `--edge numpy` for embeddings built
+with negative-index wrapping. Match the convention used at image creation.
 
-## Get a map from the existing model
+| Output | Contents |
+| --- | --- |
+| `selected.vtk` | All selected streamlines with SourceCellId, TractIndex, PixelLRC and AttentionScore |
+| `overlap.vtk` | Selected lines in the requested reference tract, if any |
+| `selection.npz` | Source IDs, overlap and reference IDs, pixel indices, selected pixel IDs, score_lrc and attention_score |
+| `summary.json` | Selection settings, tract counts, exclusions and reference overlap |
 
-Use the trained, held-out three-branch FusionModel in evaluation mode.
-In the FA1 experiment the model receives **CLR** and the saved map uses **LRC**.
-Each input below is a tensor of shape `[B, 3, 1, D, D]` in **LRC** order.
-Keep channel and scale order consistent with the checkpoint. Check that the
-loader supplies three distinct anatomical channels. Some older loaders repeat
-channel 0 for every branch, which cannot support lateralized interpretation.
+Open the VTK files as FiberBundle in 3D Slicer with SlicerDMRI. Empty sets
+produce no corresponding VTK. Reference counts include all unique reference
+lines in the view, including those excluded by the boundary rule.
 
-```python
-import numpy as np
-import torch
-from attention_inverse import final_cls
+## How the score is constructed
 
-model.eval()
-scales = [x320, x160, x80]  # Full view, same subjects, on the model device
-with torch.no_grad():
-    prediction = model([[x[:, branch] for x in scales] for branch in (2, 0, 1)])
-    maps = final_cls(model)  # Read immediately, before another forward pass
-np.save("cls.npy", maps[0])
+1. Start with unit mass on the final CLS token of each branch. Average heads
+   and normalize each attention row. Traverse all blocks in reverse order.
+2. Divide the current mass equally among the attention path, block skip and,
+   where enabled, the query residual on spatial tokens. Propagate attention
+   via the value grid. For each path distribute mass uniformly over valid
+   positions in its actual pooling window, including overlaps and padding.
+   This geometric approximation ignores learned kernel weights and max-pool
+   switches. It is not a mathematical inverse of the network.
+3. At the inputs to zero-based blocks 4 and 2, assign the newly concatenated
+   patch channels their fraction of the input width. Continue upstream with
+   the rest. Backproject each scale through its patch convolution windows.
+   Spatial mass plus retained CLS mass must sum to one per branch.
+4. Sum scores at each original streamline's three coordinates. Average the
+   scores of unique lines sharing a 320 pixel. Rank occupied pixels jointly
+   across LRC and return all lines in the top fraction, rounded up. The
+   default 15% is an area budget, not a calibrated clinical threshold.
+   A fixed seed resolves ties (default 0, override with `--seed`).
+
+The optional extraction arguments `symmetric=True` (average left and right
+at each scale) and `skip_first=True` (omit only block 0's attention path
+during explanation) reproduce experimental ablations. Both default to false.
+Symmetry assumes aligned bilateral changes and can create contralateral
+highlights. Keep it off for unknown or unilateral findings. Neither option
+changes the classifier.
+
+## Earlier single-map workflow
+
+Existing `final_cls(model)` and `select(subject, maps)` calls remain valid.
+The CLI automatically reads legacy `[3,D,D]` NPY or NPZ maps using per-branch
+population z > 2. Use `--key`, `--threshold` or `--order` for legacy inputs.
+Legacy exports retain AttentionZ and z_lrc. A final CLS map cannot recover
+the earlier layer attentions required for pooling rollout.
+
+```bash
+python -m attention_inverse /path/to/SUBJECT cls.npy results/legacy --tract CST
+python -m unittest -v attention_inverse.test_mapping attention_inverse.test_pooling
 ```
 
-For each branch, `final_cls` averages heads, reads the CLS query over spatial
-keys, normalizes by the spatial maximum and upsamples with bilinear
-interpolation (`align_corners=False`). The CLI standardizes the full grid
-within each branch using population SD and selects **z > 2** by default
-(`--threshold`). This is a final-layer map, distinct from attention rollout.
-
-## Check the inverse
-
-The native coordinate is `round(embed * (D / 6.4)) + D // 2 - D // 10` on
-both axes. The synthetic experiment excludes out-of-grid lines. Use
-`--edge numpy` for legacy NumPy negative-index wrapping. Each pixel may
-contain multiple streamlines. Repeated draws contribute to a forward mean,
-but an original ID appears only once in the exported selection.
-
-```python
-import numpy as np
-
-with np.load("results/subject01/selection.npz") as result:
-    x, y = 160, 160
-    pixel = np.ravel_multi_index((0, x, y), result["z_lrc"].shape)
-    ids = result["ids"]
-    print(ids[result["pixel_lrc"][ids] == pixel])  # selected left lines
-```
-
-The tract names assign the original branches. The requested target
-(`--tract CST` or e.g. `--tract AF`) filters the result only after selection.
-Overlap measures localization against reference labels. It does not establish
-that each line was necessary for classification.
-
-- [Optional FA1 restoration and conditional group tests](VALIDATION.md)
-- Run `python -m unittest -v attention_inverse.test_mapping` for synthetic tests.
-  Model tests require the repository's PyTorch environment.
+[Optional FA1 restoration tests](VALIDATION.md) apply only to the paired
+synthetic FA1 experiment.
