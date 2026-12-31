@@ -59,7 +59,7 @@ def _backproject(weights, op, size):
     return torch.cat([weights[:1], spatial.flatten()])
 
 
-def _branch_maps(branch, shapes):
+def _branch_maps(branch, shapes, skip_first):
     import torch
 
     blocks = branch.blocks
@@ -80,6 +80,8 @@ def _branch_maps(branch, shapes):
                 total, torch.ones_like(total), atol=0.005, rtol=0):
             raise ValueError("Expected post-softmax attention in evaluation mode")
         a = (a / total).double()
+        if i == 0 and skip_first:
+            a.zero_()
         # Equal path weights for attention, skip and (spatial only) query residual.
         query = torch.full_like(r, float(att.residual_pooling))
         query[0] = 0
@@ -102,7 +104,7 @@ def _branch_maps(branch, shapes):
     return maps
 
 
-def pooling_rollout(model, scales, *, branch_order="CLR"):
+def pooling_rollout(model, scales, *, branch_order="CLR", symmetric=False, skip_first=False):
     """Return (unchanged prediction, {size: LRC maps}) for one subject/view.
 
     scales contains three [1,3,modalities,D,D] tensors in the trained model's
@@ -141,21 +143,25 @@ def pooling_rollout(model, scales, *, branch_order="CLR"):
         finally:
             for hook in handles:
                 hook.remove()
-        maps = [_branch_maps(branch, shape)
+        maps = [_branch_maps(branch, shape, skip_first)
                 for branch, shape in zip(net.model_list, shapes)]
     out = {}
     for d in SIZES:
         grid = np.stack([maps[branch_order.index(b)][d] for b in "LRC"])
+        if symmetric:
+            grid[:2] = grid[:2].mean(0)
         out[d] = grid
     return prediction, out
 
 
-def save_pooling(path, model, scales, *, subject_id, view="da-full", branch_order="CLR"):
+def save_pooling(path, model, scales, *, subject_id, view="da-full", branch_order="CLR",
+                 symmetric=False, skip_first=False):
     """Save native maps with view metadata. Return the classifier output."""
-    pred, maps = pooling_rollout(model, scales, branch_order=branch_order)
+    pred, maps = pooling_rollout(model, scales, branch_order=branch_order,
+                                 symmetric=symmetric, skip_first=skip_first)
     with open(path, "xb") as stream:
         np.savez_compressed(stream, format=FORMAT, subject_id=str(subject_id), view=view,
-                            branch_order=branch_order,
+                            branch_order=branch_order, symmetric=symmetric, skip_first=skip_first,
                             **{f"map{d}": maps[d] for d in SIZES})
     return pred
 

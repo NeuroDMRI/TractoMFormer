@@ -36,7 +36,7 @@ def read_lines(subject):
     return mesh
 
 
-def write_lines(path, mesh, subject, ids, pixels, scores):
+def write_lines(path, mesh, subject, ids, pixels, z, *, field="AttentionZ"):
     import vtk
     from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
 
@@ -61,7 +61,7 @@ def write_lines(path, mesh, subject, ids, pixels, scores):
                   numpy_to_vtkIdTypeArray(np.arange(len(points), dtype="i8"), deep=True))
     out.SetLines(cells)
     for key, values in {"SourceCellId": ids.astype("i4"), "TractIndex": subject.labels[ids].astype("i4"),
-                        "PixelLRC": pixels[ids].astype("i4"), "AttentionScore": scores.ravel()[pixels[ids]]}.items():
+                        "PixelLRC": pixels[ids].astype("i4"), field: z.ravel()[pixels[ids]]}.items():
         array = numpy_to_vtk(values, deep=True)
         array.SetName(key)
         out.GetCellData().AddArray(array)

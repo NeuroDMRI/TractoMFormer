@@ -12,7 +12,7 @@ draw or the independently noised G1 would change more than the tested FA1 values
 - `keep` is a boolean matrix of shape `[views, original lines]` with the exact
   validation samples drawn without replacement. It does not encode multiplicities.
 - `saved_scores` is the archived vector of G2 probabilities for those views.
-  Run [full-view pooling rollout](README.md) first. All arrays must use the same line order.
+  Run the full-view mapping step first. All arrays must use the same line order.
 
 ```python
 import numpy as np
@@ -60,7 +60,7 @@ print(together.mean(), omitted.mean(axis=1).min(), alone.mean(axis=1).min())
 from pathlib import Path
 with np.load("results/subject01/selection.npz") as r:
     write_lines(Path("conditional.vtk"), read_lines(subject), subject,
-                ids, r["pixel_lrc"], r["score_lrc"])
+                ids, r["pixel_lrc"], r["z_lrc"])
 ```
 
 Row `i` of `omitted` restores the set except for `ids[i]`. Row `i` of

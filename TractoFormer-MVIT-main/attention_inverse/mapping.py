@@ -1,8 +1,34 @@
 """Spatial convention throughout: [left, right, commissural] x native x x native y."""
 from dataclasses import dataclass
+from math import isqrt
 from pathlib import Path
 
 import numpy as np
+
+
+def final_cls(model, size=320, *, branch_order="CLR"):
+    """Read the last eval forward, returning float32 [batch, 3, size, size] in LRC."""
+    import torch
+    from torch.nn.functional import interpolate
+
+    net = getattr(model, "module", model)
+    if net.training or len(net.model_list) != 3 or sorted(branch_order) != list("CLR"):
+        raise ValueError("Expected three eval-mode branches with a permutation of CLR")
+    maps = []
+    for branch in "LRC":
+        block = net.model_list[branch_order.index(branch)].blocks[-1]
+        attn = getattr(block.attn, "attn_lst", None)
+        if attn is None or attn.ndim != 4:
+            raise ValueError("Run the model first to populate attn_lst [B, heads, Q, K]")
+        # CLS query, spatial keys only. Normalize each branch before interpolation.
+        row = attn.detach()[:, :, 0, 1:].mean(1).cpu().double()
+        side = isqrt(row.shape[1])
+        if not side or side * side != row.shape[1] or not torch.isfinite(row).all():
+            raise ValueError("Expected one CLS key and a finite square spatial grid")
+        row = row / row.amax(1, keepdim=True).clamp_min(1e-20)
+        maps.append(row.reshape(-1, 1, side, side))
+    return interpolate(torch.cat(maps, dim=1), size=(size, size),
+                       mode="bilinear", align_corners=False).float().numpy()
 
 
 @dataclass
@@ -81,3 +107,20 @@ def project(pixels, view, values, size):
     count = np.bincount(idx, minlength=3 * size**2)
     total = np.bincount(idx, weights=values[valid], minlength=count.size)
     return (total / count.clip(1)).astype("f4").reshape(3, size, size)
+
+
+def select(subject, maps, *, threshold=2.0, order="LRC", edge="exclude"):
+    """Branch-wise population z scores and unique original IDs above threshold."""
+    raw = np.asarray(maps, dtype=np.float64)
+    if (raw.ndim != 3 or raw.shape[0] != 3 or raw.shape[1] != raw.shape[2]
+            or not np.isfinite(raw).all() or sorted(order) != list("CLR")
+            or not np.isfinite(threshold)):
+        raise ValueError("Expected finite [3,D,D] maps, channel order and finite threshold")
+    raw = raw[[order.index(b) for b in "LRC"]]
+    axes = (1, 2)
+    z = (raw - raw.mean(axes, keepdims=True)) / raw.std(axes, keepdims=True).clip(1e-12)
+    pixels = pixel_ids(subject, raw.shape[1], edge)
+    view = np.unique(subject.view)
+    valid = view[pixels[view] >= 0]
+    ids = valid[z.ravel()[pixels[valid]] > threshold]
+    return ids, pixels, z

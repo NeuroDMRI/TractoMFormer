@@ -14,7 +14,7 @@ The supported models use CLS, five or seven blocks and three square inputs
 training. Native NIfTI files store **CLR** (commissural, left, right). The
 inverse archive stores **LRC** (left, right, commissural) on native x, y axes.
 
-**Important for older models:** the repository's current
+**Important for older models:** the repository's historical
 [training loader](../mvit/datasets/tractoembedding.py) indexes anatomical
 plane 0 in every branch in its fusion loop. Check the actual training code
 used for each checkpoint. A model trained with three copies of the
@@ -58,7 +58,7 @@ in-memory use, `prediction, maps = pooling_rollout(model, scales)` and
 python -m attention_inverse /path/to/SUBJECT rollout.npz results/subject01 --top-percent 15
 ```
 
-Use a new output directory and the same subject folder used for extraction. For a sampled view pass the same
+Use a new output directory. For a sampled view pass the same
 `--view da-00001` to the CLI that you used at extraction. Add `--no-vtk`
 for counts and IDs if the original VTP is unavailable. The optional
 `--tract AF` changes only the reference for overlap reporting (default CST).
@@ -112,20 +112,23 @@ lines in the view, including those excluded by the boundary rule.
    default 15% is an area budget, not a calibrated clinical threshold.
    A fixed seed resolves ties (default 0, override with `--seed`).
 
-## Archive compatibility and checks
+The optional extraction arguments `symmetric=True` (average left and right
+at each scale) and `skip_first=True` (omit only block 0's attention path
+during explanation) reproduce experimental ablations. Both default to false.
+Symmetry assumes aligned bilateral changes and can create contralateral
+highlights. Keep it off for unknown or unilateral findings. Neither option
+changes the classifier.
 
-The CLI accepts a single-subject, three-scale rollout archive generated
-by `save_pooling`. It checks the subject folder name, view and archive
-format before loading source lines. The standard rollout uses all blocks
-and keeps the two hemispheres independent. Earlier standard pooling
-archives with the same format remain readable. If you only have a single
-map or a nonstandard experimental archive, repeat extraction from the
-checkpoint. No training step is required.
+## Earlier single-map workflow
 
-Run from `TractoFormer-MVIT-main/` with PyTorch installed to include the
-model tests.
+Existing `final_cls(model)` and `select(subject, maps)` calls remain valid.
+The CLI automatically reads legacy `[3,D,D]` NPY or NPZ maps using per-branch
+population z > 2. Use `--key`, `--threshold` or `--order` for legacy inputs.
+Legacy exports retain AttentionZ and z_lrc. A final CLS map cannot recover
+the earlier layer attentions required for pooling rollout.
 
 ```bash
+python -m attention_inverse /path/to/SUBJECT cls.npy results/legacy --tract CST
 python -m unittest -v attention_inverse.test_mapping attention_inverse.test_pooling
 ```
 

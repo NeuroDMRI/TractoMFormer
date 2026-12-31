@@ -2,11 +2,10 @@
 
 This repository provides the implementation of **TractoMFormer**, which performs subject-level classification based on DTractoEmbedding images generated from diffusion MRI tractography data.
 
-The pipeline has three stages.
+The overall pipeline contains two main parts:
 
 1. **Spectral Embedding / DTractoEmbedding Image Generation**
 2. **MViT-based Classification with Multiple Input Modalities**
-3. **[Pooling-aware attention rollout and streamline recovery](#37-pooling-aware-attention-rollout)**
 
 In addition, this repository also includes baseline models for comparison, including FC-1DCNN and ResNet-based classification methods.
 
@@ -14,7 +13,7 @@ In addition, this repository also includes baseline models for comparison, inclu
 
 ## 1. Environment Setup
 
-Build the environment following [INSTALL.md](TractoFormer-MVIT-main/INSTALL.md).
+Build the environment following [INSTALL.md](https://github.com/Z-702/TractoMFormer_MVIT-classification/blob/main/TractoFormer-MVIT-main/INSTALL.md).
 
 ---
 
@@ -22,9 +21,9 @@ Build the environment following [INSTALL.md](TractoFormer-MVIT-main/INSTALL.md).
 
 The first part of TractoMFormer is to generate DTractoEmbedding images from DTI inputs using the spectral embedding pipeline.
 
-Use [embed.py](Spectral-embedding/embed.py) to generate embedding images from DTI inputs.
+Use [embed.py](https://github.com/Z-702/TractoMFormer/tree/main/Spectral-embedding) to generate embedding images from DTI inputs.
 
-The related codes are included in the [embed_tools](Spectral-embedding/embed_tools) folder.
+The related codes are included in the [embed_tools](https://github.com/Z-702/TractoMFormer/tree/main/Spectral-embedding/embed_tools) folder.
 
 Some codes were originally from the `DeepWMA` folder, which can be downloaded in [DeepWMA](https://github.com/zhangfanmark/DeepWMA).
 
@@ -34,14 +33,14 @@ Some codes were originally from the `DeepWMA` folder, which can be downloaded in
 
 The second part of TractoMFormer uses MViT to perform classification based on the generated DTractoEmbedding images.
 
-The example configuration uses FA1, density and trace1. Run the training commands from `TractoFormer-MVIT-main/`.
+Multiple input modalities, such as FA, MD, and density maps, are used to train and evaluate the model.
 
 ### 3.1 Dataset and Configuration Settings
 
-Set the dataset root in the loader’s `__load__` method in the following file.
+For different datasets, change line 164 and line 169 in:
 
 ```bash
-./mvit/datasets/tractoembedding.py
+./mvit/dataset/tractoembedding.py
 ```
 
 For model settings, edit the configuration file:
@@ -52,10 +51,10 @@ For model settings, edit the configuration file:
 
 ### 3.2 Editing the Modalities Used
 
-Edit the list of modalities in `_load_data` in the following file.
+To change the input modalities, modify line 146 in:
 
 ```bash
-./mvit/datasets/tractoembedding.py
+./mvit/dataset/tractoembedding.py
 ```
 
 For example:
@@ -108,13 +107,11 @@ The program supports multi-fold evaluation. Five-fold cross-validation is recomm
 
 ### 3.5 Parameter Description
 
-`DATA_NUM` sets the number of model branches. Use `3` for attention rollout.
-The checkpoint must have been trained with distinct anatomical planes.
-The current [dataset loader](TractoFormer-MVIT-main/mvit/datasets/tractoembedding.py)
-uses plane 0 for every branch in its fusion loop. Before training for
-anatomical interpretation, ensure the input expression selects
-`data_dict[precision][..., i]` for branch `i` and verify the actual plane order.
-Increasing `DATA_NUM` alone does not select different planes.
+`DATA_NUM` indicates the utilized embedding locations:
+
+- `1`: left hemisphere
+- `2`: left and right hemispheres
+- `3`: left, right, and commissural streamlines
 
 `DATA_AUG_NUM` indicates the number of augmented samples used.
 
@@ -123,45 +120,50 @@ Increasing `DATA_NUM` alone does not select different planes.
 The data path should follow this format:
 
 ```bash
-/path/to/SUBJECT/tractoembedding/da-full/SUBJECT-trace1_CLR_sz320.nii.gz
+/data01/zixi/HCP_500_vtk/129634/tractoembedding/da-full/129634-trace1_CLR_sz640.nii.gz
 ```
 
 The path components are defined as follows:
 
-1. `/path/to/SUBJECT/tractoembedding`: root path
-2. `SUBJECT`: subject ID
+1. `/data01/zixi/HCP_500_vtk/129634/tractoembedding`: root path
+2. `129634`: subject ID
 3. `da-full`: augmentation index
 4. `trace1`: modality
-5. `sz320`: resolution
+5. `sz640`: resolution
 
-The inverse module reads three native grids in descending order (320, 160, 80).
-Each grid has separate commissural, left and right planes (CLR).
+By default, three resolutions are used:
 
-### 3.7 Pooling-aware attention rollout
+```python
+['sz80', 'sz160', 'sz320']
+```
 
-[Pooling-aware rollout](TractoFormer-MVIT-main/attention_inverse/README.md)
-is the only attention inverse in this repository. It traces the final CLS
-token through every block of a five- or seven-block MViT. At each scale it
-distributes scores over the model's pooling and patch windows. It then
-looks up each original streamline at its three embedding coordinates.
-
-**Before running** verify the training inputs as described in Section 3.5.
-Use a loaded three-branch checkpoint, one subject and one matching view.
-A checkpoint trained on three copies of one plane cannot support left/right
-interpretation. The example assumes unnormalized FA1, density and trace1
-in that order. Match the original preprocessing if yours differs.
-
-#### 1. Install the inverse dependencies
+The resolution setting can be changed on line 64 of:
 
 ```bash
-cd TractoFormer-MVIT-main
+./mvit/dataset/tractoembedding.py
+```
+
+### 3.7 Mapping Attention Back to 3D Streamlines
+
+[Pooling-aware attention rollout](TractoFormer-MVIT-main/attention_inverse/README.md)
+traces a single prediction through the multiscale attention, residual and
+patch pooling windows. It uses the original embedding coordinates to recover
+streamline IDs. Five- and seven-block three-branch models are supported.
+No paired control or target tract is needed for ranking.
+
+Use verified, distinct commissural, left and right inputs. Some historical
+training code repeats plane 0 in every branch. Check how the checkpoint was
+trained before interpreting hemisphere maps. The inverse code does not
+change training, and cannot repair a checkpoint trained on duplicate planes.
+
+From `TractoFormer-MVIT-main/`, install the extra dependencies:
+
+```bash
 python -m pip install -r attention_inverse/requirements.txt
 ```
 
-#### 2. Save a rollout for one subject
-
-In your inference script, after loading the trained model, run the following
-once for the subject. Choose a new output filename.
+Example for a loaded model trained on native CLR inputs in FA1, density,
+trace1 order:
 
 ```python
 from pathlib import Path
@@ -169,44 +171,23 @@ from attention_inverse import load_clr_scales, save_pooling
 
 root = Path("/path/to/SUBJECT")
 model.eval()
-device = next(model.parameters()).device
-scales = [x.to(device) for x in load_clr_scales(root, "da-full")]
-prediction = save_pooling(
-    "rollout.npz", model, scales,
-    subject_id=root.name, view="da-full", branch_order="CLR",
-)
+scales = [x.to(next(model.parameters()).device) for x in load_clr_scales(root)]
+prediction = save_pooling("rollout.npz", model, scales, subject_id=root.name)
 ```
-
-The archive holds three native maps in left, right, commissural order
-(LRC), plus subject and view metadata. A previously saved single attention
-image lacks the intermediate layers. Regenerate the archive from the
-original checkpoint without retraining.
-
-#### 3. Recover streamlines
 
 ```bash
 python -m attention_inverse /path/to/SUBJECT rollout.npz results/subject01 --top-percent 15
 ```
 
-The command averages streamline scores within each occupied 320 pixel,
-ranks these pixels jointly across the three branches and retrieves every
-unique streamline in the top 15% of pixels. This percentage controls area,
-not the fraction of fibers or the expected recall.
+The command ranks occupied 320 pixels across all three branches and exports
+`selected.vtk`, `selection.npz` and `summary.json`. Use `--tract AF` to
+change the optional reference for `overlap.vtk` and overlap counts. The
+default reference is CST. The selected streamlines describe attention
+coverage and do not establish class-specific causality.
 
-| File | Contents |
-| --- | --- |
-| `selected.vtk` | Selected 3D streamlines with original IDs and pixel scores |
-| `overlap.vtk` | Selected streamlines in the reference tract, when present |
-| `selection.npz` | Selected IDs, pixel indices and the 320-grid score map |
-| `summary.json` | Settings, tract counts and reference overlap metrics |
-
-Use `--no-vtk` if the original geometry is unavailable. The reference
-tract (default CST, change with `--tract AF`) affects reporting only.
-Attention coverage alone cannot establish a streamline's causal effect on
-classification or identify a disease-specific abnormality.
-
+Existing single-map NPY/NPZ inputs retain their original z-score threshold.
 See the [module guide](TractoFormer-MVIT-main/attention_inverse/README.md)
-for input files, sampled views, FA1-only models, score construction and tests.
+for input conventions, sampled views, Slicer output and restrictions.
 
 ---
 
